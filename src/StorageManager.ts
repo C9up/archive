@@ -282,7 +282,8 @@ export interface StorageDriver {
 	 * Local. Visibility IS preserved because identity is preserved.
 	 * A cloud move whose copy landed but whose source delete failed throws
 	 * `E_ARCHIVE_MOVE_INCOMPLETE` (both objects exist; the delete's error
-	 * is the `cause`).
+	 * is the `cause`). A key moved onto itself (once normalised) stays where
+	 * it is on every driver.
 	 */
 	move(from: string, to: string, options?: WriteOptions): Promise<void>;
 	/**

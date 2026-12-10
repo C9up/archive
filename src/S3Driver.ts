@@ -634,6 +634,21 @@ export class S3Driver implements StorageDriver {
 	}
 
 	async move(from: string, to: string, options?: WriteOptions): Promise<void> {
+		// A key moved onto itself stays where it is: copy then delete would
+		// delete the only copy. The GCS SDK's File#move skips its delete in
+		// that case; here nothing is copied either, and only a visibility
+		// asked for is applied.
+		if (normalizeKey(from) === normalizeKey(to)) {
+			if (!(await this.exists(from))) {
+				throw new E_ARCHIVE_NOT_FOUND([
+					`S3 move source does not exist at path '${from}'`,
+				]);
+			}
+			if (options?.visibility !== undefined) {
+				await this.setVisibility(from, options.visibility);
+			}
+			return;
+		}
 		// Non-atomic: copy then delete. An observer between the two
 		// steps sees both objects — documented in the interface JSDoc.
 		await this.copy(from, to, options);
