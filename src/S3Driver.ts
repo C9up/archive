@@ -742,6 +742,26 @@ export class S3Driver implements StorageDriver {
 				`S3 DeleteObjects failed (${res.status}): ${await res.text()}`,
 			);
 		}
+		// A 200 does not mean every key went: S3 lists each key it could not
+		// delete (access denied, object lock) as an <Error> entry, even in
+		// quiet mode. The AWS SDK returns them as `Errors`; flydrive ignores
+		// them, archive refuses to report the deletion as done.
+		const refused = [
+			...(await res.text()).matchAll(/<Error>([\s\S]*?)<\/Error>/g),
+		].map(([, entry]) => {
+			const key = entry?.match(/<Key>([\s\S]*?)<\/Key>/)?.[1] ?? "";
+			const code = entry?.match(/<Code>([\s\S]*?)<\/Code>/)?.[1] ?? "";
+			return `${JSON.stringify(xmlUnescape(key))} (${xmlUnescape(code)})`;
+		});
+		if (refused.length > 0) {
+			const shown = refused.slice(0, 10).join(", ");
+			const more =
+				refused.length > 10 ? ` and ${refused.length - 10} more` : "";
+			throw new E_ARCHIVE_REMOTE_FAILED(
+				res.status,
+				`S3 DeleteObjects could not delete ${refused.length} key(s): ${shown}${more}`,
+			);
+		}
 	}
 
 	async listAll(

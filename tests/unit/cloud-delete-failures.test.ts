@@ -1,7 +1,8 @@
 /**
  * A provider that refuses or fails a DELETE or a HEAD: S3 and GCS say so
  * rather than reading it as "absent", and a move whose copy landed but whose
- * source delete failed says it stopped half-way.
+ * source delete failed says it stopped half-way. A deleteAll that left keys
+ * behind says which.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -96,5 +97,63 @@ describe("GcsDriver > a refused DELETE", () => {
 		});
 		answer(bucket(() => new Response("", { status: 404 })));
 		expect(await driver.delete("a.txt")).toBe(false);
+	});
+});
+
+describe("deleteAll > keys the provider refused", () => {
+	const keys = Array.from({ length: 12 }, (_, i) => `logs/${i}.txt`);
+
+	it("S3 throws on the per-key errors of a 200 DeleteObjects answer", async () => {
+		const listing = `<ListBucketResult>${keys
+			.map((key) => `<Contents><Key>${key}</Key></Contents>`)
+			.join("")}<IsTruncated>false</IsTruncated></ListBucketResult>`;
+		const refusals = (count: number) =>
+			`<DeleteResult>${keys
+				.slice(0, count)
+				.map(
+					(key) =>
+						`<Error><Key>${key}</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`,
+				)
+				.join("")}</DeleteResult>`;
+		const refused = (key: string) => `"${key}" (AccessDenied)`;
+		for (const [count, list] of [
+			[1, refused("logs/0.txt")],
+			[12, `${keys.slice(0, 10).map(refused).join(", ")} and 2 more`],
+		] as const) {
+			answer((_url, method) =>
+				method === "POST"
+					? new Response(refusals(count), { status: 200 })
+					: new Response(listing, { status: 200 }),
+			);
+			await expect(s3Driver().deleteAll("logs")).rejects.toMatchObject({
+				code: "E_ARCHIVE_REMOTE_FAILED",
+				providerStatus: 200,
+				message: `S3 DeleteObjects could not delete ${count} key(s): ${list}`,
+			});
+		}
+		answer((_url, method) =>
+			method === "POST"
+				? new Response("<DeleteResult></DeleteResult>", { status: 200 })
+				: new Response(listing, { status: 200 }),
+		);
+		await expect(s3Driver().deleteAll("logs")).resolves.toBeUndefined();
+	});
+
+	it("GCS throws when a key of the prefix cannot be deleted", async () => {
+		answer(
+			gcsWithToken((url, method) => {
+				if (method === "DELETE") {
+					return url.endsWith("/o/logs%2F1.txt")
+						? new Response("forbidden", { status: 403 })
+						: new Response(null, { status: 204 });
+				}
+				return json({ items: keys.slice(0, 3).map((name) => ({ name })) });
+			}),
+		);
+		await expect(gcsDriver().deleteAll("logs")).rejects.toMatchObject({
+			code: "E_ARCHIVE_REMOTE_FAILED",
+			providerStatus: 403,
+		});
+		expect(requests.filter((r) => r.startsWith("DELETE "))).toHaveLength(2);
 	});
 });

@@ -290,7 +290,8 @@ export interface StorageDriver {
 	 * Delete every object under the directory `prefix` names: `users/1` and
 	 * `users/1/` both reach `users/1/**`, never `users/10/**` (see
 	 * `normalizePrefix`). Local removes the matching files (and prunes
-	 * emptied directories); S3 batch-deletes; GCS deletes per object.
+	 * emptied directories); S3 batch-deletes; GCS deletes per object. A key
+	 * the provider refused to delete throws `E_ARCHIVE_REMOTE_FAILED`.
 	 */
 	deleteAll(prefix: string): Promise<void>;
 	/**
