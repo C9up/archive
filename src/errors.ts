@@ -278,6 +278,17 @@ export const E_ARCHIVE_VISIBILITY_MOVE_FAILED = createError<
 E_ARCHIVE_VISIBILITY_MOVE_FAILED.help =
 	"Re-apply visibility via setVisibility() on the target path.";
 
+/**
+ * A cloud move (a copy, then a delete) whose copy landed but whose source
+ * could not be deleted: both objects exist. The delete's error is the `cause`.
+ */
+export const E_ARCHIVE_MOVE_INCOMPLETE = createError<[string, string]>(
+	"move('%s' -> '%s'): the copy is in place but the source could not be deleted, so both objects exist.",
+	"E_ARCHIVE_MOVE_INCOMPLETE",
+);
+E_ARCHIVE_MOVE_INCOMPLETE.help =
+	"Fix the cause (often a missing delete permission), then delete the source or retry the move.";
+
 /** `moveToDisk()` options archive cannot use. */
 export const E_ARCHIVE_INVALID_MOVE_OPTIONS = createError<[string]>(
 	"Invalid moveToDisk() options: %s",

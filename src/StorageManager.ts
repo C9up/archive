@@ -212,7 +212,15 @@ export interface StorageDriver {
 	 * the object is missing — streams can't express absence as a value.
 	 */
 	getStream(filePath: string): Promise<NodeJS.ReadableStream>;
+	/**
+	 * Remove an object. On a cloud driver a refused or failed request
+	 * throws `E_ARCHIVE_REMOTE_FAILED`: only an absence answers `false`.
+	 */
 	delete(filePath: string): Promise<boolean>;
+	/**
+	 * Whether the object is there. On a cloud driver only a 404 answers
+	 * `false`; a refusal (403) or an outage throws `E_ARCHIVE_REMOTE_FAILED`.
+	 */
 	exists(filePath: string): Promise<boolean>;
 	/**
 	 * Visibility-aware URL. `public` → {@link publicUrl}, `private` →
@@ -272,6 +280,9 @@ export interface StorageDriver {
 	 * Relocate an object. Equivalent to `copy` + `delete` on cloud
 	 * drivers (non-atomic between the two steps); atomic `rename` on
 	 * Local. Visibility IS preserved because identity is preserved.
+	 * A cloud move whose copy landed but whose source delete failed throws
+	 * `E_ARCHIVE_MOVE_INCOMPLETE` (both objects exist; the delete's error
+	 * is the `cause`).
 	 */
 	move(from: string, to: string, options?: WriteOptions): Promise<void>;
 	/**

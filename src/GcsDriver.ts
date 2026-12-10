@@ -17,6 +17,7 @@ import { createHash, createSign } from "node:crypto";
 import { Readable } from "node:stream";
 import {
 	E_ARCHIVE_INVALID_DRIVER_CONFIG,
+	E_ARCHIVE_MOVE_INCOMPLETE,
 	E_ARCHIVE_NOT_FOUND,
 	E_ARCHIVE_REMOTE_FAILED,
 	E_ARCHIVE_UNEXPECTED_RESPONSE,
@@ -420,7 +421,15 @@ export class GcsDriver implements StorageDriver {
 			headers: { authorization: `Bearer ${token}` },
 		});
 		if (res.status === 404) return false;
-		return res.ok || res.status === 204;
+		// A refusal or an outage is not "nothing to delete": the object may
+		// still be there.
+		if (!res.ok) {
+			throw new E_ARCHIVE_REMOTE_FAILED(
+				res.status,
+				`GCS DELETE failed (${res.status}): ${await res.text()}`,
+			);
+		}
+		return true;
 	}
 
 	async exists(filePath: string): Promise<boolean> {
@@ -580,7 +589,11 @@ export class GcsDriver implements StorageDriver {
 	async move(from: string, to: string, options?: WriteOptions): Promise<void> {
 		// Non-atomic: copy then delete. Same as S3.
 		await this.copy(from, to, options);
-		await this.delete(from);
+		try {
+			await this.delete(from);
+		} catch (error) {
+			throw new E_ARCHIVE_MOVE_INCOMPLETE([from, to], { cause: error });
+		}
 	}
 
 	async deleteAll(given: string): Promise<void> {

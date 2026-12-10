@@ -15,6 +15,7 @@ import { createHash, createHmac } from "node:crypto";
 import { Readable } from "node:stream";
 import {
 	E_ARCHIVE_INVALID_DRIVER_CONFIG,
+	E_ARCHIVE_MOVE_INCOMPLETE,
 	E_ARCHIVE_NOT_FOUND,
 	E_ARCHIVE_REMOTE_FAILED,
 	E_ARCHIVE_UNEXPECTED_RESPONSE,
@@ -315,7 +316,18 @@ export class S3Driver implements StorageDriver {
 		const headers = this.#signRequest({ method: "DELETE", key: filePath });
 
 		const res = await this.#fetch(url, { method: "DELETE", headers });
-		return res.ok || res.status === 204;
+		// S3 answers 204 for a key it does not have, so `true` does not prove
+		// the object was there; a 404 (no such bucket) is still an absence.
+		if (res.status === 404) return false;
+		// A refusal or an outage is not "nothing to delete": the object may
+		// still be there.
+		if (!res.ok) {
+			throw new E_ARCHIVE_REMOTE_FAILED(
+				res.status,
+				`S3 DELETE failed (${res.status}): ${await res.text()}`,
+			);
+		}
+		return true;
 	}
 
 	async exists(filePath: string): Promise<boolean> {
@@ -323,7 +335,17 @@ export class S3Driver implements StorageDriver {
 		const headers = this.#signRequest({ method: "HEAD", key: filePath });
 
 		const res = await this.#fetch(url, { method: "HEAD", headers });
-		return res.ok;
+		if (res.status === 404) return false;
+		// As flydrive's S3 driver: only a 404 means absent. A 403 (S3's answer
+		// for a missing key too when the account may not list the bucket) or a
+		// 5xx says nothing about the object, so it is not read as `false`.
+		if (!res.ok) {
+			throw new E_ARCHIVE_REMOTE_FAILED(
+				res.status,
+				`S3 EXISTS failed (${res.status})`,
+			);
+		}
+		return true;
 	}
 
 	publicUrl(filePath: string): string {
@@ -615,7 +637,11 @@ export class S3Driver implements StorageDriver {
 		// Non-atomic: copy then delete. An observer between the two
 		// steps sees both objects — documented in the interface JSDoc.
 		await this.copy(from, to, options);
-		await this.delete(from);
+		try {
+			await this.delete(from);
+		} catch (error) {
+			throw new E_ARCHIVE_MOVE_INCOMPLETE([from, to], { cause: error });
+		}
 	}
 
 	async deleteAll(given: string): Promise<void> {
