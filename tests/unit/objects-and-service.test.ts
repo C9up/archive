@@ -48,13 +48,34 @@ describe("archive > the file handle from a listing", () => {
 		expect(Buffer.concat(chunks).toString()).toBe("hello");
 	});
 
-	it("answers from the snapshot the listing captured, without asking again", async () => {
-		const file = await handle();
-		// Delete the file: a metadata read that went back to the driver would
-		// now fail, which is how a listing turns into N round-trips.
+	it("answers from the snapshot it was given, without asking again", async () => {
+		const { DriveFile } = await import("../../src/objects.js");
+		const metadata = await driver.getMetadata("docs/report.txt");
+		const file = new DriveFile("docs/report.txt", driver, metadata);
+		// Remote listings hand their metadata over: a read that went back to
+		// the driver would now fail.
 		await driver.delete("docs/report.txt");
 
 		expect(await file.getMetaData()).toMatchObject({ size: 5 });
+	});
+
+	it("reads the current metadata of a file listed on the local disk", async () => {
+		const file = await handle();
+		await driver.put("docs/report.txt", "hello again");
+
+		expect(await file.getMetaData()).toMatchObject({ size: 11 });
+	});
+
+	it("lists one level: files, and the directories that store something", async () => {
+		await driver.put("docs/deep/er/a.txt", "a");
+		await driver.put("docs/b.txt", "b", { visibility: "private" });
+		fs.mkdirSync(path.join(root, "docs/empty/nested"), { recursive: true });
+
+		const { objects } = await driver.listAll("docs");
+		expect(
+			[...objects].map((o) => (o.isFile ? o.key : `${o.prefix}/`)),
+		).toEqual(["docs/deep/", "docs/b.txt", "docs/report.txt"]);
+		expect([...(await driver.listAll("missing")).objects]).toEqual([]);
 	});
 
 	it("asks the driver when it holds no snapshot", async () => {

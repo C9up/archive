@@ -133,6 +133,11 @@ export type Visibility = "public" | "private";
  *  middleware can exclude it by the same name. */
 export const VISIBILITY_SIDECAR_SUFFIX = ".archive-visibility.json";
 
+/** Whether a key names a visibility marker rather than a stored file. */
+function isMarkerName(key: string): boolean {
+	return key.toLowerCase().endsWith(VISIBILITY_SIDECAR_SUFFIX);
+}
+
 /**
  * Metadata surfaced by {@link StorageDriver.getMetadata}. Shape is driver-
  * agnostic: S3 returns HEAD-derived values, Local reads `fs.stat` + the
@@ -1141,55 +1146,61 @@ export class LocalDriver implements StorageDriver {
 		prefix: string,
 		options?: ListAllOptions,
 	): Promise<ListAllResult> {
-		const recursive = options?.recursive ?? false;
+		// Files are listed without metadata, as flydrive's FS driver lists them:
+		// each `getMetaData()` reads its own. Reading a size, a visibility marker
+		// and a canonical path per file made the listing itself 38x slower.
 		const files: DriveFile[] = [];
-		const directories = new Map<string, DriveDirectory>();
+		const directories: DriveDirectory[] = [];
 		// A directory prefix (`users/1/`), or `""` for the root.
 		const normalizedPrefix = normalizePrefix(prefix);
-		for await (const entry of this.list(normalizedPrefix)) {
-			if (recursive) {
-				files.push(
-					new DriveFile(entry.path, this, await this.#entryMetadata(entry)),
-				);
-				continue;
+		if (options?.recursive ?? false) {
+			for await (const { rel } of this.#walk(normalizedPrefix)) {
+				files.push(new DriveFile(rel, this));
 			}
-			// Non-recursive: collapse anything below the immediate level
-			// into a DriveDirectory marker.
-			const rest = entry.path.slice(normalizedPrefix.length);
-			const slash = rest.indexOf("/");
-			if (slash === -1) {
-				files.push(
-					new DriveFile(entry.path, this, await this.#entryMetadata(entry)),
-				);
-			} else {
-				const dirPrefix = normalizedPrefix + rest.slice(0, slash);
-				if (!directories.has(dirPrefix)) {
-					directories.set(dirPrefix, new DriveDirectory(dirPrefix));
+		} else {
+			for (const entry of await this.#readLevel(normalizedPrefix)) {
+				const key = normalizedPrefix + entry.name;
+				if (entry.isFile()) {
+					if (!isMarkerName(key)) files.push(new DriveFile(key, this));
+				} else if (entry.isDirectory() && (await this.#holdsFile(key))) {
+					directories.push(new DriveDirectory(key));
 				}
 			}
 		}
 		// Sorted by key, as upstream lists: the walk's order is the
 		// filesystem's, which differs between machines.
 		files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-		return { objects: [...directories.values(), ...files] };
+		return { objects: [...directories, ...files] };
 	}
 
-	/** Build a metadata snapshot from a cheap `list()` entry (no extra stat). */
-	async #entryMetadata(entry: StorageEntry): Promise<Metadata> {
-		const mimeType = inferMimeType(path.extname(entry.path).toLowerCase());
-		return {
-			size: entry.size,
-			contentLength: entry.size,
-			mimeType,
-			contentType: mimeType,
-			lastModified: entry.lastModified,
-			etag: "",
-			visibility: await this.#readVisibility(entry.path),
-		};
+	/** The entries directly under a directory prefix; none when nothing is there. */
+	async #readLevel(prefix: string): Promise<fs.Dirent[]> {
+		const start =
+			prefix === "" ? this.#root : await this.#safePath(prefix.slice(0, -1));
+		try {
+			return await fsp.readdir(start, { withFileTypes: true });
+		} catch (err) {
+			const code = errnoCode(err);
+			if (code === "ENOENT" || code === "ENOTDIR") return [];
+			throw err;
+		}
+	}
+
+	/** Whether a directory stores anything: one with no file is not listed. */
+	async #holdsFile(dir: string): Promise<boolean> {
+		for await (const _ of this.#walk(`${dir}/`)) return true;
+		return false;
 	}
 
 	async *list(given: string): AsyncIterable<StorageEntry> {
-		const prefix = normalizePrefix(given);
+		for await (const { rel, full } of this.#walk(normalizePrefix(given))) {
+			const stat = await fsp.stat(full);
+			yield { path: rel, size: stat.size, lastModified: stat.mtime };
+		}
+	}
+
+	/** Every stored file under a normalised prefix, visibility markers left out. */
+	async *#walk(prefix: string): AsyncGenerator<{ rel: string; full: string }> {
 		// Start the walk at the deepest directory the prefix names, not at the
 		// root: `avatars/42` (normalised to `avatars/42/`) reads `avatars/42`.
 		// Walking the whole root and filtering afterwards cost the
@@ -1214,10 +1225,9 @@ export class LocalDriver implements StorageDriver {
 			const full = path.join(entry.parentPath, entry.name);
 			const rel = path.relative(this.#root, full).split(path.sep).join("/");
 			// Exclude sidecars — implementation detail.
-			if (rel.toLowerCase().endsWith(VISIBILITY_SIDECAR_SUFFIX)) continue;
+			if (isMarkerName(rel)) continue;
 			if (!rel.startsWith(prefix)) continue;
-			const stat = await fsp.stat(full);
-			yield { path: rel, size: stat.size, lastModified: stat.mtime };
+			yield { rel, full };
 		}
 	}
 }
