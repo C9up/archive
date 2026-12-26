@@ -70,7 +70,7 @@ revalidating its copy gets a 304:
 // start/storage.ts
 import { LocalDriver, StorageManager } from '@c9up/archive'
 import { createSignedRouteHandler } from '@c9up/archive/signed-route'
-import env from '#start/env'
+import env from '#start/env.js'
 
 export const driver = new LocalDriver('storage/uploads', {
   signingSecret: env.get('APP_KEY'),
@@ -82,7 +82,7 @@ export const serveUploads = createSignedRouteHandler({ storage: uploads, driver 
 
 ```ts
 // start/kernel.ts
-import { serveUploads } from '#start/storage'
+import { serveUploads } from '#start/storage.js'
 
 server.use([serveUploads])
 ```

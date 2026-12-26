@@ -2,7 +2,7 @@
 to: config/archive.ts
 ---
 import { defineConfig, services } from '@c9up/archive'
-import env from '#start/env'
+import env from '#start/env.js'
 
 export default defineConfig({
   // The disk used when `drive.use()` is called with no argument.
