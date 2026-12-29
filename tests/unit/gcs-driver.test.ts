@@ -247,6 +247,46 @@ describe("GcsDriver", () => {
 			expect(meta.visibility).toBe("private");
 		});
 
+		it("asks for the full projection, the only one that returns the ACL", async () => {
+			fetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify(publicAclJson), { status: 200 }),
+			);
+			expect(await driver.getVisibility("dir/cat.png")).toBe("public");
+			const [url] = fetchSpy.mock.calls[1] ?? [];
+			expect(String(url)).toBe(
+				"https://storage.googleapis.com/storage/v1/b/my-bucket/o/dir%2Fcat.png?projection=full",
+			);
+		});
+
+		it("reads the object without its ACL, as private, when the account may not read ACLs", async () => {
+			fetchSpy.mockResolvedValueOnce(new Response("denied", { status: 403 }));
+			fetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify({ size: "3" }), { status: 200 }),
+			);
+			fetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify({ size: "4" }), { status: 200 }),
+			);
+
+			expect((await driver.getMetadata("cat.png")).visibility).toBe("private");
+			expect((await driver.getMetadata("cat.png")).size).toBe(4);
+
+			const urls = fetchSpy.mock.calls.map((call: unknown[]) =>
+				String(call[0]),
+			);
+			expect(urls[1]).toContain("?projection=full");
+			expect(urls[2]).not.toContain("projection");
+			// Refused once, not asked again.
+			expect(urls[3]).not.toContain("projection");
+		});
+
+		it("still throws when the object itself is refused", async () => {
+			fetchSpy.mockResolvedValueOnce(new Response("denied", { status: 403 }));
+			fetchSpy.mockResolvedValueOnce(new Response("denied", { status: 403 }));
+			await expect(driver.getMetadata("cat.png")).rejects.toMatchObject({
+				code: "E_ARCHIVE_REMOTE_FAILED",
+			});
+		});
+
 		it("getMetadata on 404 throws E_ARCHIVE_NOT_FOUND", async () => {
 			fetchSpy.mockResolvedValueOnce(new Response("", { status: 404 }));
 			await expect(driver.getMetadata("missing")).rejects.toMatchObject({
@@ -436,6 +476,32 @@ describe("GcsDriver", () => {
 			await driver.copy("a.txt", "b.txt", { visibility: "private" });
 			expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("copyTo");
 			expect(fetchSpy.mock.calls[2]?.[1]?.method).toBe("DELETE");
+		});
+
+		it("copy applies no ACL on a bucket with uniform access", async () => {
+			// The full projection answers an empty ACL there, and any ACL
+			// operation on the object is refused.
+			fetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify({ acl: [] }), { status: 200 }),
+			);
+			fetchSpy.mockResolvedValueOnce(new Response("", { status: 200 }));
+			fetchSpy.mockResolvedValue(
+				new Response("uniform bucket-level access is enabled", {
+					status: 400,
+				}),
+			);
+
+			await expect(driver.copy("a.txt", "b.txt")).resolves.toBeUndefined();
+
+			expect(fetchSpy).toHaveBeenCalledTimes(3);
+			expect(String(fetchSpy.mock.calls[2]?.[0])).toContain("copyTo");
+		});
+
+		it("reads an object without an ACL of its own as private", async () => {
+			fetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify({ acl: [] }), { status: 200 }),
+			);
+			expect(await driver.getVisibility("a.txt")).toBe("private");
 		});
 
 		it("copy 404 → E_ARCHIVE_NOT_FOUND", async () => {
@@ -658,10 +724,16 @@ describe("GcsDriver > listing, deleting a prefix, and the rest", () => {
 
 	it("leaves the source in place when the copy failed", async () => {
 		// Deleting after a failed copy loses the object outright.
+		// Refused with and without the ACL projection.
+		fetchSpy.mockResolvedValueOnce(new Response("denied", { status: 403 }));
 		fetchSpy.mockResolvedValueOnce(new Response("denied", { status: 403 }));
 
 		await expect(driver.move("a.txt", "b.txt")).rejects.toThrow();
-		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		const methods = fetchSpy.mock.calls.map(
+			(call: unknown[]) => (call[1] as RequestInit | undefined)?.method,
+		);
+		expect(methods).not.toContain("DELETE");
 	});
 
 	it("getBytes returns the body as bytes, and says when it is missing", async () => {

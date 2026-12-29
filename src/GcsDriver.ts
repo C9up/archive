@@ -146,6 +146,8 @@ export class GcsDriver implements StorageDriver {
 
 	#config: GcsConfig;
 	#cachedToken: { value: string; expiresAt: number } | null = null;
+	/** The account was refused the ACL projection once: read without it. */
+	#aclUnreadable = false;
 
 	constructor(config: GcsConfig) {
 		if (!config.bucket) {
@@ -489,14 +491,30 @@ export class GcsDriver implements StorageDriver {
 		return aclVisibility(await this.#objectResource(filePath));
 	}
 
-	/** The object's resource (`objects.get`). Throws when it is absent. */
+	/**
+	 * The object's resource (`objects.get`), with its ACL. Throws when it is
+	 * absent.
+	 *
+	 * The JSON API returns `acl` only for `projection=full`: without it every
+	 * object, public ones included, read as private. The full projection needs
+	 * the right to read the object's ACL (`storage.objects.getIamPolicy`); an
+	 * account refused it gets the resource without the ACL, which reads as
+	 * private, and is not asked again.
+	 */
 	async #objectResource(filePath: string): Promise<Record<string, unknown>> {
 		const url = `${GCS_META_ROOT}/b/${this.#config.bucket}/o/${gcsEncodeObjectName(filePath)}`;
 		const token = await this.#getAccessToken();
-		const res = await this.#fetch(url, {
+		const init = {
 			method: "GET",
 			headers: { authorization: `Bearer ${token}` },
-		});
+		};
+		const withAcl = !this.#aclUnreadable;
+		let res = await this.#fetch(withAcl ? `${url}?projection=full` : url, init);
+		if (withAcl && res.status === 403) {
+			await res.body?.cancel();
+			res = await this.#fetch(url, init);
+			if (res.ok) this.#aclUnreadable = true;
+		}
 		if (res.status === 404) {
 			throw Object.assign(
 				new E_ARCHIVE_NOT_FOUND([
@@ -907,12 +925,18 @@ function records(
 /**
  * The visibility an object resource's ACL states: public only on an explicit
  * allUsers grant, so an ACL shaped unexpectedly reads as private. `undefined`
- * when the resource carries no `acl` array at all.
+ * when the object has no ACL of its own: no `acl` array at all, or an empty
+ * one, which is what the full projection returns on a bucket with uniform
+ * access (an object ACL always names at least its owner). The bucket's policy
+ * then decides, and ACL operations on the object are refused (400), so a copy
+ * must not apply one.
  */
 function aclVisibility(
 	resource: Record<string, unknown>,
 ): Visibility | undefined {
-	if (!Array.isArray(resource.acl)) return undefined;
+	if (!Array.isArray(resource.acl) || resource.acl.length === 0) {
+		return undefined;
+	}
 	return records(resource, "acl").some(
 		(grant) =>
 			text(grant, "entity") === "allUsers" &&

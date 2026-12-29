@@ -176,6 +176,26 @@ describe("archive > LocalDriver writes a private marker before the data", () => 
 		).toBe(false);
 	});
 
+	it("keeps a private file private when it is moved onto itself", async () => {
+		await driver.put("secret.txt", "secret", { visibility: "private" });
+
+		await driver.move("secret.txt", "secret.txt");
+		await driver.move("./secret.txt", "secret.txt");
+
+		expect(await driver.getVisibility("secret.txt")).toBe("private");
+		expect((await driver.get("secret.txt"))?.toString()).toBe("secret");
+	});
+
+	it("applies an explicit visibility to a file moved onto itself", async () => {
+		await driver.put("flip.txt", "secret", { visibility: "private" });
+
+		await driver.move("flip.txt", "flip.txt", { visibility: "public" });
+		expect(await driver.getVisibility("flip.txt")).toBe("public");
+
+		await driver.move("flip.txt", "flip.txt", { visibility: "private" });
+		expect(await driver.getVisibility("flip.txt")).toBe("private");
+	});
+
 	it("restores the target's marker when a private move() fails", async () => {
 		await driver.put("src.pdf", "top secret", { visibility: "private" });
 		// A directory at the target name: the rename fails after the marker

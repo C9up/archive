@@ -1104,7 +1104,9 @@ export class LocalDriver implements StorageDriver {
 				]);
 			}
 		}
-		if (capturedVisibility !== undefined) {
+		// A move onto itself leaves the file where it was: its marker is the
+		// target's, and removing it would make a private file public.
+		if (capturedVisibility !== undefined && fromFull !== toFull) {
 			// Best-effort cleanup of the source sidecar — visibility is already
 			// preserved on the target side. A failure here leaves a stale
 			// sidecar pointing at the now-missing source file; benign.

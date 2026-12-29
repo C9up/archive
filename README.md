@@ -42,7 +42,13 @@ without a signature. On a `'public'` disk a file with no visibility marker is
 public; a file made private carries a marker beside it. `copy()` and `move()`
 keep the source's visibility. On S3 the visibility is the object's ACL
 (`public-read` or `private`), and an object whose ACL cannot be read counts as
-private.
+private. On GCS it is the object's ACL too (public on an `allUsers` reader
+grant), read with `projection=full`: the service account needs the right to
+read object ACLs (`storage.objects.getIamPolicy`), or every object reads as
+private. On a bucket with uniform access there is no object ACL, so every
+object reads as private and the bucket's policy decides who reads it: `copy()`
+and `move()` then apply no ACL, and an explicit `visibility` (or
+`setVisibility()`) is refused by GCS (`E_ARCHIVE_REMOTE_FAILED`, 400).
 
 `url(path)` follows the visibility: a public file gets its plain URL, a
 private one a signed URL. `getSignedUrl(path, { expiresIn })` signs
